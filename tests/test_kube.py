@@ -3,6 +3,7 @@ import subprocess
 import pytest
 
 from localports import kube
+from localports.errors import KubeError, LocalportsError
 
 
 def _completed(returncode=0, stdout="", stderr=""):
@@ -19,15 +20,15 @@ def test_detect_cli(monkeypatch, preferred, available, expected):
     assert kube.detect_cli(preferred) == expected
 
 
-def test_detect_cli_exits_without_cli(monkeypatch):
+def test_detect_cli_raises_without_cli(monkeypatch):
     monkeypatch.setattr(kube.shutil, "which", lambda _name: None)
-    with pytest.raises(SystemExit, match="oc oder kubectl"):
+    with pytest.raises(LocalportsError, match="oc oder kubectl"):
         kube.detect_cli(None)
 
 
 def test_detect_cli_does_not_fall_back_from_preferred(monkeypatch):
     monkeypatch.setattr(kube.shutil, "which", lambda name: name if name == "oc" else None)
-    with pytest.raises(SystemExit, match="kubectl nicht im PATH"):
+    with pytest.raises(LocalportsError, match="kubectl nicht im PATH"):
         kube.detect_cli("kubectl")
 
 
@@ -48,13 +49,13 @@ def test_run_passes_request_timeout_and_returns_stdout(monkeypatch):
 def test_run_raises_with_stderr(monkeypatch):
     monkeypatch.setattr(kube.subprocess, "run",
                         lambda *_a, **_k: _completed(1, stderr="  forbidden \n"))
-    with pytest.raises(RuntimeError, match="^forbidden$"):
+    with pytest.raises(KubeError, match="^forbidden$"):
         kube.run("oc", "get", "pods")
 
 
 def test_run_raises_generic_message_without_stderr(monkeypatch):
     monkeypatch.setattr(kube.subprocess, "run", lambda *_a, **_k: _completed(1))
-    with pytest.raises(RuntimeError, match="oc get pods fehlgeschlagen"):
+    with pytest.raises(KubeError, match="oc get pods fehlgeschlagen"):
         kube.run("oc", "get", "pods")
 
 
@@ -63,7 +64,7 @@ def test_run_converts_timeout(monkeypatch):
         raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
 
     monkeypatch.setattr(kube.subprocess, "run", fake_run)
-    with pytest.raises(RuntimeError, match="keine Antwort"):
+    with pytest.raises(KubeError, match="keine Antwort"):
         kube.run("oc", "get", "pods")
 
 
@@ -74,7 +75,7 @@ def test_current_context(monkeypatch):
 
 def test_current_context_falls_back_on_error(monkeypatch):
     def fail(*_a):
-        raise RuntimeError("no context")
+        raise KubeError("no context")
 
     monkeypatch.setattr(kube, "run", fail)
     assert kube.current_context("oc") == "?"
@@ -89,10 +90,10 @@ def _run_failing_namespaces(projects: str | None):
     """`get namespaces` schlägt fehl, `oc projects` liefert `projects` oder auch Fehler."""
     def fake_run(cli, *args):
         if args[:2] == ("get", "namespaces"):
-            raise RuntimeError("forbidden")
+            raise KubeError("forbidden")
         if (cli, *args) == ("oc", "projects", "-q") and projects is not None:
             return projects
-        raise RuntimeError("unexpected")
+        raise KubeError("unexpected")
     return fake_run
 
 
@@ -105,14 +106,14 @@ def test_list_namespaces_no_oc_fallback_for_kubectl(monkeypatch):
     # oc wäre vorhanden und lieferte Projekte, wird bei kubectl aber nicht genutzt.
     monkeypatch.setattr(kube, "run", _run_failing_namespaces("a\n"))
     monkeypatch.setattr(kube.shutil, "which", lambda name: name)
-    with pytest.raises(SystemExit, match="forbidden"):
+    with pytest.raises(KubeError, match="forbidden"):
         kube.list_namespaces("kubectl")
 
 
-def test_list_namespaces_exits_when_projects_fail_too(monkeypatch):
+def test_list_namespaces_raises_when_projects_fail_too(monkeypatch):
     monkeypatch.setattr(kube, "run", _run_failing_namespaces(None))
     # Gemeldet wird der ursprüngliche Fehler, nicht der von `oc projects`.
-    with pytest.raises(SystemExit, match="forbidden"):
+    with pytest.raises(KubeError, match="forbidden"):
         kube.list_namespaces("oc")
 
 
@@ -126,3 +127,20 @@ def test_list_services_returns_items(monkeypatch):
     monkeypatch.setattr(kube, "run", fake_run)
     assert kube.list_services("oc", "ns") == [{"metadata": {"name": "web"}}]
     assert calls == [("oc", "get", "services", "-n", "ns", "-o", "json")]
+
+
+def test_run_converts_start_failure(monkeypatch):
+    def fake_run(*_a, **_k):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(kube.subprocess, "run", fake_run)
+    with pytest.raises(KubeError, match="oc lässt sich nicht starten"):
+        kube.run("oc", "get", "pods")
+
+
+@pytest.mark.parametrize("output", ["", "kein json", "[]", '{"kind": "List"}',
+                                    '{"items": null}'])
+def test_list_services_rejects_unexpected_output(monkeypatch, output):
+    monkeypatch.setattr(kube, "run", lambda *_a: output)
+    with pytest.raises(KubeError, match="get services -n ns: unerwartete Ausgabe"):
+        kube.list_services("oc", "ns")

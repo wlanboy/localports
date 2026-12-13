@@ -8,6 +8,7 @@ from typing import Any, cast
 import pytest
 
 from localports import forwarding
+from localports.errors import LocalportsError
 from localports.forwarding import Supervisor
 from localports.ports import Forward, PortMap
 
@@ -224,12 +225,39 @@ def test_run_exits_with_error_when_port_taken(monkeypatch, capsys):
             sup._abort("ns/db: Port belegt")
 
     monkeypatch.setattr(sup, "_watch", fake_watch)
-    with pytest.raises(SystemExit, match="Fehler: ns/db: Port belegt"):
+    with pytest.raises(LocalportsError, match="^ns/db: Port belegt$"):
         sup.run([_forward(), _forward()])
 
     assert running.signals == [signal.SIGTERM]
     assert {s: signal.getsignal(s) for s in forwarding.STOP_SIGNALS} == before
     assert "Alle Port-Forwards beendet" in capsys.readouterr().out
+
+
+def test_watch_aborts_when_cli_cannot_start(monkeypatch):
+    sup = Supervisor("oc", "127.0.0.1")
+
+    def popen(*_a, **_k):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(forwarding.subprocess, "Popen", popen)
+    sup._watch(0, _forward())
+
+    assert sup.stop.is_set()
+    assert sup.fatal is not None
+    assert "ns/web: oc lässt sich nicht starten" in sup.fatal
+
+
+def test_run_reports_threads_dying_unexpectedly(monkeypatch, capsys):
+    sup = Supervisor("oc", "127.0.0.1")
+
+    def crash(_idx, _f):
+        raise ValueError("kaputt")
+
+    monkeypatch.setattr(sup, "_watch", crash)
+    # Den Traceback des Threads nicht in die Testausgabe schreiben.
+    monkeypatch.setattr(threading, "excepthook", lambda _args: None)
+    with pytest.raises(LocalportsError, match="unerwartet beendet"):
+        sup.run([_forward(), _forward()])
 
 
 def test_run_without_forwards_restores_handlers(capsys):

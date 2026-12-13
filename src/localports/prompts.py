@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import sys
-
+from .errors import LocalportsError
 from .ports import Forward, Skipped
 
 
@@ -33,7 +32,9 @@ def _input() -> str:
     try:
         return input("> ").strip()
     except EOFError:
-        sys.exit(1)
+        # Strg+D oder kein Terminal (Pipe, Container ohne -it).
+        raise LocalportsError("Eingabe beendet. Ohne Terminal localports mit -n und "
+                              "-y oder -s aufrufen.") from None
 
 
 def ask_namespaces(namespaces: list[str]) -> list[str]:

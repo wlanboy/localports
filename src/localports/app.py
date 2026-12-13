@@ -6,8 +6,10 @@ import argparse
 import sys
 
 from . import kube, prompts
+from .errors import KubeError, LocalportsError
 from .forwarding import Supervisor
-from .ports import AddressError, assign_local_ports, check_address, plan
+from .kube import Service
+from .ports import assign_local_ports, check_address, plan, select_forwards
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -21,6 +23,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="zu verwendendes CLI (Standard: oc, sonst kubectl)")
     parser.add_argument("--address", default="127.0.0.1",
                         help="lokale Bind-Adresse (Standard: 127.0.0.1)")
+    parser.add_argument("-s", "--service", action="append",
+                        help="nur diese Services ohne Rückfrage weiterleiten, als Name, "
+                             "namespace/name oder Muster wie 'web-*' (mehrfach möglich)")
     parser.add_argument("-y", "--yes", action="store_true",
                         help="alle Services ohne Rückfrage weiterleiten")
     return parser.parse_args(argv)
@@ -34,7 +39,7 @@ def main(argv: list[str] | None = None) -> None:
         # fängt ein eigener Signal-Handler SIGINT ab und räumt auf.
         print("\nAbgebrochen.", file=sys.stderr)
         sys.exit(130)
-    except AddressError as err:
+    except LocalportsError as err:
         sys.exit(f"Fehler: {err}")
 
 
@@ -46,19 +51,21 @@ def _run(args: argparse.Namespace) -> None:
 
     namespaces = args.namespace or prompts.ask_namespaces(kube.list_namespaces(cli))
 
-    services: dict[str, list[dict]] = {}
+    services: dict[str, list[Service]] = {}
     for ns in namespaces:
         try:
             services[ns] = kube.list_services(cli, ns)
-        except RuntimeError as err:
+        except KubeError as err:
             print(f"Services in {ns} nicht lesbar: {err}", file=sys.stderr)
 
     forwards, skipped = plan(services)
     prompts.print_table(forwards, skipped)
     if not forwards:
-        sys.exit("\nKeine weiterleitbaren Services gefunden.")
+        raise LocalportsError("Keine weiterleitbaren Services gefunden.")
 
-    if not args.yes:
+    if args.service:
+        forwards = select_forwards(forwards, args.service)
+    elif not args.yes:
         forwards = prompts.ask_forwards(forwards)
     assign_local_ports(forwards, args.address)
 

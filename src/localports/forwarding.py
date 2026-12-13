@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 
+from .errors import LocalportsError
 from .ports import Forward
 
 MAX_BACKOFF = 30.0
@@ -74,9 +75,15 @@ class Supervisor:
         delay = 1.0
         while not self.stop.is_set():
             started = time.monotonic()
-            proc = subprocess.Popen(self._cmd(f), stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, text=True,
-                                    start_new_session=True)
+            try:
+                proc = subprocess.Popen(self._cmd(f), stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE, text=True,
+                                        start_new_session=True)
+            except OSError as err:
+                # Etwa CLI inzwischen entfernt oder keine Prozesse mehr frei. Ein
+                # Neustart hilft dabei selten, darum wie beim belegten Port abbrechen.
+                self._abort(f"{label}: {self.cli} lässt sich nicht starten: {err}")
+                return
             with self.lock:
                 self.procs[idx] = proc
                 # shutdown() setzt stop vor dem Kopieren der Liste. Ist stop hier
@@ -124,6 +131,10 @@ class Supervisor:
                 t.start()
             while not self.stop.is_set() and any(t.is_alive() for t in threads):
                 time.sleep(0.5)
+            if threads and not self.stop.is_set():
+                # Alle Threads sind ohne stop beendet, also an einer unerwarteten
+                # Exception gestorben (der Traceback steht schon auf stderr).
+                self._abort("alle Port-Forwards wurden unerwartet beendet")
         except _Interrupted as err:
             if err.signum != signal.SIGINT:
                 exit_code = 128 + err.signum  # Shell-Konvention, z.B. 143 für SIGTERM
@@ -138,7 +149,7 @@ class Supervisor:
         if exit_code:
             raise SystemExit(exit_code)
         if self.fatal:
-            raise SystemExit(f"Fehler: {self.fatal}")
+            raise LocalportsError(self.fatal)
 
     def shutdown(self) -> None:
         self.stop.set()

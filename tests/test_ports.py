@@ -5,7 +5,16 @@ import socket
 import pytest
 
 from localports import ports
-from localports.ports import PortMap, guess_scheme, pick_local_port, plan
+from localports.errors import LocalportsError
+from localports.kube import Service, ServicePort, ServiceSpec
+from localports.ports import (
+    Forward,
+    PortMap,
+    guess_scheme,
+    pick_local_port,
+    plan,
+    select_forwards,
+)
 
 
 @pytest.mark.parametrize(("port", "name", "app", "expected"), [
@@ -32,8 +41,9 @@ def test_guess_scheme(port, name, app, expected):
     assert guess_scheme(port, name, app) == expected
 
 
-def _svc(name, ports, selector=True, type_="ClusterIP"):
-    spec = {"type": type_, "ports": ports}
+def _svc(name: str, ports: list[ServicePort], selector: bool = True,
+         type_: str = "ClusterIP") -> Service:
+    spec: ServiceSpec = {"type": type_, "ports": ports}
     if selector:
         spec["selector"] = {"app": name}
     return {"metadata": {"name": name}, "spec": spec}
@@ -232,3 +242,29 @@ def test_port_free_propagates_permission_error(monkeypatch):
     monkeypatch.setattr(ports.socket, "socket", DeniedSocket)
     with pytest.raises(PermissionError):
         ports.port_free(80, "127.0.0.1")
+
+
+def _fwd(ns: str, svc: str) -> Forward:
+    return Forward(ns, svc, [PortMap(80)])
+
+
+SELECTABLE = [_fwd("a", "web"), _fwd("a", "web-admin"), _fwd("b", "web"), _fwd("b", "db")]
+
+
+@pytest.mark.parametrize(("patterns", "expected"), [
+    (["db"], [("b", "db")]),
+    (["web"], [("a", "web"), ("b", "web")]),
+    (["b/web"], [("b", "web")]),
+    (["web-*"], [("a", "web-admin")]),
+    (["a/*"], [("a", "web"), ("a", "web-admin")]),
+    # Reihenfolge wie in der Liste, doppelte Treffer nur einmal
+    (["db", "web", "b/*"], [("a", "web"), ("b", "web"), ("b", "db")]),
+])
+def test_select_forwards(patterns, expected):
+    chosen = select_forwards(SELECTABLE, patterns)
+    assert [(f.namespace, f.service) for f in chosen] == expected
+
+
+def test_select_forwards_rejects_unmatched_patterns():
+    with pytest.raises(LocalportsError, match="'wbe', 'c/\\*'"):
+        select_forwards(SELECTABLE, ["web", "wbe", "c/*"])

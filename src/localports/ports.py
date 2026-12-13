@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import errno
+import fnmatch
 import socket
 from dataclasses import dataclass, field
+
+from .errors import LocalportsError
+from .kube import Service
 
 PRIVILEGED_OFFSET = 8000
 
@@ -70,7 +74,7 @@ def guess_scheme(port: int, name: str, app_protocol: str) -> str | None:
 Skipped = tuple[str, str, str]
 
 
-class AddressError(Exception):
+class AddressError(LocalportsError):
     """`--address` lässt sich nicht binden oder es gibt keinen freien Port mehr."""
 
 
@@ -153,7 +157,7 @@ def pick_local_port(wanted: int, taken: set[int], address: str) -> int:
     raise AddressError(f"kein freier lokaler Port für {wanted} gefunden")
 
 
-def plan(services: dict[str, list[dict]]) -> tuple[list[Forward], list[Skipped]]:
+def plan(services: dict[str, list[Service]]) -> tuple[list[Forward], list[Skipped]]:
     """Ermittelt die weiterleitbaren Service-Ports, noch ohne lokale Ports."""
     forwards: list[Forward] = []
     skipped: list[Skipped] = []
@@ -172,12 +176,30 @@ def plan(services: dict[str, list[dict]]) -> tuple[list[Forward], list[Skipped]]
                 if p.get("protocol", "TCP") != "TCP":
                     skipped.append((ns, f"{name}:{p['port']}", p.get("protocol", "?")))
                     continue
-                name_ = p.get("name", "")
-                scheme = guess_scheme(p["port"], name_, p.get("appProtocol", ""))
-                fwd.ports.append(PortMap(p["port"], name_, scheme))
+                port_name = p.get("name", "")
+                scheme = guess_scheme(p["port"], port_name, p.get("appProtocol", ""))
+                fwd.ports.append(PortMap(p["port"], port_name, scheme))
             if fwd.ports:
                 forwards.append(fwd)
     return forwards, skipped
+
+
+def select_forwards(forwards: list[Forward], patterns: list[str]) -> list[Forward]:
+    """Wählt die Forwards zu `-s/--service`, Reihenfolge wie in `forwards`.
+
+    Ein Muster passt auf den Service-Namen oder auf `namespace/service`, Platzhalter
+    wie `web-*` sind erlaubt. Passt ein Muster auf keinen Service, kommt
+    LocalportsError, damit ein Tippfehler nicht stillschweigend weniger weiterleitet.
+    """
+    def matches(f: Forward, pattern: str) -> bool:
+        return (fnmatch.fnmatchcase(f.service, pattern)
+                or fnmatch.fnmatchcase(f"{f.namespace}/{f.service}", pattern))
+
+    unmatched = [p for p in patterns if not any(matches(f, p) for f in forwards)]
+    if unmatched:
+        raise LocalportsError("kein weiterleitbarer Service passt zu "
+                              + ", ".join(repr(p) for p in unmatched))
+    return [f for f in forwards if any(matches(f, p) for p in patterns)]
 
 
 def assign_local_ports(forwards: list[Forward], address: str) -> None:

@@ -1,6 +1,7 @@
 import pytest
 
 from localports import prompts
+from localports.errors import LocalportsError
 from localports.ports import Forward, PortMap
 from localports.prompts import parse_selection, url_host
 
@@ -114,14 +115,13 @@ def test_input_strips(monkeypatch):
     assert prompts._input() == "1,2"
 
 
-def test_input_exits_on_eof(monkeypatch):
+def test_input_raises_on_eof(monkeypatch):
     def eof(_prompt):
         raise EOFError
 
     monkeypatch.setattr("builtins.input", eof)
-    with pytest.raises(SystemExit) as exc:
+    with pytest.raises(LocalportsError, match="-n und -y oder -s"):
         prompts._input()
-    assert exc.value.code == 1
 
 
 def test_print_table(capsys):
