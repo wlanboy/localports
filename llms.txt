@@ -1,0 +1,34 @@
+# localports
+
+> Wrapper um `oc port-forward` bzw. `kubectl port-forward`, der alle Services ausgewählter Namespaces auf `localhost:<serviceport>` erreichbar macht.
+
+Man wählt Namespaces und Services interaktiv oder per Option. localports startet für jeden Port einen `port-forward`, listet die lokalen Adressen auf (HTTP- und HTTPS-Ports als URL) und startet abgebrochene Forwards mit wachsender Wartezeit neu. Strg+C beendet alle Forwards. UDP-Ports, `ExternalName`-Services und Services ohne Selector überspringt localports.
+
+Voraussetzungen: `oc` oder `kubectl` im `PATH` mit gültigem Login für den aktuellen Kontext, dazu uv. Python-Abhängigkeiten gibt es keine (`requires-python >= 3.11`). Mit `--cli oc` greift localports auf `oc projects` zurück, wenn der User keine Namespaces listen darf. Hauptplattform ist Linux, nur dort läuft die CI.
+
+Installation mit `uv tool install git+https://github.com/wlanboy/localports` oder `uv tool install .` im geklonten Repo, danach steht der Befehl `localports` bereit. Im Repo geht es auch ohne Installation mit `uv run localports`.
+
+## Dokumentation
+
+- [README](https://github.com/wlanboy/localports/blob/main/README.md): Installation, Nutzung, Optionen, Port-Regeln, Docker, Neustart, Exit-Codes und Timeouts
+
+## Befehle
+
+`localports [-n NAME] [-s MUSTER] [-y] [--cli oc|kubectl] [--address IPS]`
+
+- `-n`, `--namespace NAME`: Namespace ohne Rückfrage verwenden, mehrfach möglich
+- `-s`, `--service MUSTER`: nur passende Services ohne Rückfrage weiterleiten, als Name, `namespace/name` oder Muster wie `web-*`, mehrfach möglich. Passt ein Muster auf keinen Service, bricht localports vor dem Start ab.
+- `-y`, `--yes`: alle Services ohne Rückfrage weiterleiten
+- `--cli oc|kubectl`: zu verwendendes CLI, Standard `oc`, sonst `kubectl`
+- `--address IPS`: lokale Bind-Adresse, kommagetrennte Liste aus IPs und `localhost`, Standard `127.0.0.1`
+
+Ohne Optionen fragt localports nach Namespaces und Services. In den Prompts wählt man mit Nummern (`1,3,5-7`), Namen oder `*`, im Namespace-Prompt filtert `/text` die Liste.
+
+Der lokale Port entspricht dem Service-Port. Ist er belegt, nimmt localports den nächsten freien. Ports unter 1024, die sich nicht binden lassen, landen auf `port+8000`.
+
+Exit-Codes: 0 mit Strg+C beendet, 1 Fehler, 2 ungültige Optionen, 130 Strg+C in einem Prompt oder vor dem Start, 128 + Signal bei Beenden durch ein Signal.
+
+## Optional
+
+- [Dockerfile](https://github.com/wlanboy/localports/blob/main/Dockerfile): Image mit `kubectl`, ohne `oc`. Start mit `--network host`, `-it` und der kubeconfig unter `/kube/config`. Ein fertiges Image liegt auf Docker Hub als `wlanboy/localports`.
+- [pyproject.toml](https://github.com/wlanboy/localports/blob/main/pyproject.toml): Projektdaten und Entry Point `localports`
